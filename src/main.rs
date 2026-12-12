@@ -1,7 +1,7 @@
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-
 use anyhow::{Context, Result, bail};
 use pqc::{decrypt_path, encrypt_path};
+#[cfg(windows)]
+use std::process::Command as ProcessCommand;
 use std::{
     env,
     ffi::OsString,
@@ -12,21 +12,20 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[cfg(windows)]
-mod windows_ui;
-
 const HELP: &str = "\
 pqc - post-quantum file encryption
 
 Usage:
-  pqc                         Open the Windows drag-and-drop interface
+  pqc                         Show this help
+  pqc --gui                    Open the Windows drag-and-drop interface
   pqc encrypt <INPUT> <OUTPUT> [--passphrase-file <FILE>]
   pqc decrypt <INPUT> <OUTPUT> [--passphrase-file <FILE>]
   pqc help
 
 Arguments:
   INPUT   File or directory to encrypt, or .pqc file to decrypt.
-  OUTPUT  New output path. The parent directory must exist.
+  OUTPUT  New output path. Encryption adds .pqc if OUTPUT has no extension.
+          The parent directory must exist.
 
 Options:
   --passphrase-file <FILE>  Read the passphrase from the first line of FILE.
@@ -55,6 +54,7 @@ struct Action {
 }
 
 enum Parsed {
+    Gui,
     Help,
     Action(Action),
 }
@@ -62,31 +62,38 @@ enum Parsed {
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
 
-    #[cfg(windows)]
-    if args.is_empty() {
-        return match windows_ui::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                windows_ui::show_error(&format!("{error:#}"));
-                ExitCode::from(1)
-            }
-        };
-    }
-
-    #[cfg(windows)]
-    attach_parent_console();
-
     match parse_args(args) {
-        Ok(Parsed::Help) => {
-            write_cli_output(HELP, false);
-            ExitCode::SUCCESS
-        }
-        Ok(Parsed::Action(action)) => match execute(action) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                write_cli_output(&format!("error: {error:#}\n"), true);
-                ExitCode::from(1)
+        Ok(Parsed::Gui) => {
+            #[cfg(windows)]
+            {
+                return match launch_gui() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        write_cli_output(&format!("error: {error:#}\n"), true);
+                        ExitCode::from(1)
+                    }
+                };
             }
+
+            #[cfg(not(windows))]
+            {
+                write_cli_output("error: GUI mode is only available on Windows\n", true);
+                ExitCode::from(2)
+            }
+        }
+        Ok(parsed) => match parsed {
+            Parsed::Help => {
+                write_cli_output(HELP, false);
+                ExitCode::SUCCESS
+            }
+            Parsed::Action(action) => match execute(action) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    write_cli_output(&format!("error: {error:#}\n"), true);
+                    ExitCode::from(1)
+                }
+            },
+            Parsed::Gui => unreachable!("GUI mode is handled above"),
         },
         Err(message) => {
             write_cli_output(&format!("error: {message}\n\n{HELP}"), true);
@@ -147,49 +154,13 @@ fn write_cli_output(text: &str, error: bool) {
 }
 
 #[cfg(windows)]
-fn attach_parent_console() {
-    use std::{ffi::c_void, ptr::null_mut};
-    use windows_sys::Win32::{
-        Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
-        Storage::FileSystem::{
-            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-        },
-        System::Console::{
-            ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-            STD_OUTPUT_HANDLE, SetStdHandle,
-        },
-    };
-
-    unsafe {
-        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
-            AllocConsole();
-        }
-
-        for (stream, device, access) in [
-            (STD_INPUT_HANDLE, "CONIN$", GENERIC_READ),
-            (STD_OUTPUT_HANDLE, "CONOUT$", GENERIC_WRITE),
-            (STD_ERROR_HANDLE, "CONOUT$", GENERIC_WRITE),
-        ] {
-            let current = windows_sys::Win32::System::Console::GetStdHandle(stream);
-            if !current.is_null() && current != INVALID_HANDLE_VALUE {
-                continue;
-            }
-
-            let device: Vec<u16> = device.encode_utf16().chain(Some(0)).collect();
-            let handle = CreateFileW(
-                device.as_ptr(),
-                access,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                null_mut::<c_void>().cast(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            );
-            if handle != INVALID_HANDLE_VALUE {
-                SetStdHandle(stream, handle);
-            }
-        }
-    }
+fn launch_gui() -> Result<()> {
+    let executable = env::current_exe().context("cannot locate pqc.exe")?;
+    let gui_executable = executable.with_file_name("pqc-gui.exe");
+    ProcessCommand::new(&gui_executable)
+        .spawn()
+        .with_context(|| format!("cannot launch GUI '{}'", gui_executable.display()))?;
+    Ok(())
 }
 
 fn execute(action: Action) -> Result<()> {
@@ -199,8 +170,19 @@ fn execute(action: Action) -> Result<()> {
     )?;
 
     match action.command {
-        Command::Encrypt => encrypt_path(&action.input, &action.output, &passphrase[..]),
+        Command::Encrypt => {
+            let output = encrypted_output_path(&action.output);
+            encrypt_path(&action.input, &output, &passphrase[..])
+        }
         Command::Decrypt => decrypt_path(&action.input, &action.output, &passphrase[..]),
+    }
+}
+
+fn encrypted_output_path(path: &Path) -> PathBuf {
+    if path.extension().is_none() {
+        path.with_extension("pqc")
+    } else {
+        path.to_path_buf()
     }
 }
 
@@ -209,7 +191,16 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut args = args.into_iter();
-    let command = args.next().ok_or_else(|| "missing command".to_string())?;
+    let Some(command) = args.next() else {
+        return Ok(Parsed::Help);
+    };
+
+    if command == "--gui" {
+        if args.next().is_some() {
+            return Err("--gui does not accept other arguments".to_string());
+        }
+        return Ok(Parsed::Gui);
+    }
 
     if command == "help" || command == "--help" || command == "-h" {
         return Ok(Parsed::Help);
@@ -369,10 +360,27 @@ mod tests {
     }
 
     #[test]
+    fn adds_pqc_extension_only_when_output_has_none() {
+        assert_eq!(
+            encrypted_output_path(Path::new("archive")),
+            PathBuf::from("archive.pqc")
+        );
+        assert_eq!(
+            encrypted_output_path(Path::new("archive.pqc")),
+            PathBuf::from("archive.pqc")
+        );
+        assert_eq!(
+            encrypted_output_path(Path::new("archive.bin")),
+            PathBuf::from("archive.bin")
+        );
+    }
+
+    #[test]
     fn rejects_missing_arguments() {
-        assert!(parse(&[]).is_err());
+        assert!(matches!(parse(&[]).unwrap(), Parsed::Help));
         assert!(parse(&["encrypt", "input"]).is_err());
         assert!(parse(&["encrypt", "input", "output", "extra"]).is_err());
+        assert!(parse(&["--invalid"]).is_err());
     }
 
     #[test]
@@ -382,5 +390,11 @@ mod tests {
             parse(&["encrypt", "--help"]).unwrap(),
             Parsed::Help
         ));
+    }
+
+    #[test]
+    fn gui_mode_requires_no_other_arguments() {
+        assert!(matches!(parse(&["--gui"]).unwrap(), Parsed::Gui));
+        assert!(parse(&["--gui", "encrypt"]).is_err());
     }
 }

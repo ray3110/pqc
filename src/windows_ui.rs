@@ -9,20 +9,26 @@ use std::{
     thread,
 };
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND, LPARAM, WPARAM},
-    Graphics::Gdi::{COLOR_WINDOW, UpdateWindow},
+    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+    Graphics::Gdi::{COLOR_WINDOW, InvalidateRect, UpdateWindow},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Input::KeyboardAndMouse::EnableWindow,
-        Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
+        Controls::EM_SETPASSWORDCHAR,
+        Input::KeyboardAndMouse::{EnableWindow, VK_SPACE},
+        Shell::{
+            DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
+            RemoveWindowSubclass, SetWindowSubclass,
+        },
         WindowsAndMessaging::{
-            BS_DEFPUSHBUTTON, CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-            ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
-            GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, LoadCursorW, MSG, MessageBoxW,
-            PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SetWindowLongPtrW,
-            SetWindowTextW, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
-            WM_DESTROY, WM_DROPFILES, WM_NCCREATE, WNDCLASSW, WS_CHILD, WS_EX_ACCEPTFILES,
-            WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+            BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW, DefWindowProcW,
+            DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, GetMessageW,
+            GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, LoadCursorW, MSG,
+            MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW,
+            SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_APP,
+            WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+            WM_DROPFILES, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_NCCREATE, WM_NCDESTROY, WNDCLASSW, WS_CHILD, WS_EX_ACCEPTFILES, WS_EX_CLIENTEDGE,
+            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
         },
     },
 };
@@ -36,12 +42,17 @@ const PASSWORD_ID: usize = 3;
 const CONFIRM_ID: usize = 4;
 const STATUS_ID: usize = 5;
 const CONFIRM_LABEL_ID: usize = 6;
+const PREVIEW_ID: usize = 7;
+const PREVIEW_SUBCLASS_ID: usize = 1;
 const OPERATION_COMPLETE: u32 = WM_APP + 1;
+const PASSWORD_PREVIEW: u32 = WM_APP + 2;
 
 struct UiState {
     path: Option<PathBuf>,
     path_label: HWND,
     password: HWND,
+    preview: HWND,
+    password_visible: bool,
     confirm: HWND,
     confirm_label: HWND,
     status: HWND,
@@ -55,6 +66,8 @@ impl UiState {
             path: None,
             path_label: null_mut(),
             password: null_mut(),
+            preview: null_mut(),
+            password_visible: false,
             confirm: null_mut(),
             confirm_label: null_mut(),
             status: null_mut(),
@@ -171,6 +184,10 @@ unsafe extern "system" fn window_proc(
             unsafe { start_operation(window, state_ptr) };
             0
         }
+        PASSWORD_PREVIEW if !state_ptr.is_null() => {
+            unsafe { set_password_preview(&mut *state_ptr, wparam != 0) };
+            0
+        }
         OPERATION_COMPLETE => {
             unsafe {
                 finish_operation(
@@ -240,10 +257,34 @@ unsafe fn create_controls(window: HWND, state: *mut UiState) -> bool {
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD as u32 | ES_AUTOHSCROLL as u32,
         24,
         140,
-        540,
+        430,
         26,
         PASSWORD_ID,
     );
+    state.preview = control(
+        window,
+        instance,
+        "BUTTON",
+        "Hold to show",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        462,
+        140,
+        102,
+        26,
+        PREVIEW_ID,
+    );
+    if state.preview.is_null()
+        || unsafe {
+            SetWindowSubclass(
+                state.preview,
+                Some(preview_button_proc),
+                PREVIEW_SUBCLASS_ID,
+                window as usize,
+            )
+        } == 0
+    {
+        return false;
+    }
     state.confirm_label = control(
         window,
         instance,
@@ -295,10 +336,59 @@ unsafe fn create_controls(window: HWND, state: *mut UiState) -> bool {
     unsafe { DragAcceptFiles(window, 1) };
     !state.path_label.is_null()
         && !state.password.is_null()
+        && !state.preview.is_null()
         && !state.confirm_label.is_null()
         && !state.confirm.is_null()
         && !state.action.is_null()
         && !state.status.is_null()
+}
+
+unsafe extern "system" fn preview_button_proc(
+    button: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass_id: usize,
+    parent_data: usize,
+) -> LRESULT {
+    let show = message == WM_LBUTTONDOWN || (message == WM_KEYDOWN && wparam == VK_SPACE as usize);
+    let hide = matches!(
+        message,
+        WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS
+    ) || (message == WM_KEYUP && wparam == VK_SPACE as usize);
+
+    if show || hide {
+        unsafe {
+            SendMessageW(
+                parent_data as HWND,
+                PASSWORD_PREVIEW,
+                if show { 1 } else { 0 },
+                0,
+            )
+        };
+    }
+
+    let result = unsafe { DefSubclassProc(button, message, wparam, lparam) };
+    if message == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(button, Some(preview_button_proc), subclass_id) };
+    }
+    result
+}
+
+unsafe fn set_password_preview(state: &mut UiState, visible: bool) {
+    if state.password_visible == visible {
+        return;
+    }
+    state.password_visible = visible;
+    unsafe {
+        SendMessageW(
+            state.password,
+            EM_SETPASSWORDCHAR,
+            if visible { 0 } else { '*' as usize },
+            0,
+        );
+        InvalidateRect(state.password, null(), 1);
+    }
 }
 
 fn control(
