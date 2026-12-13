@@ -1,0 +1,182 @@
+import { Button, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export component MainWindow inherits Window {
+    title: "PQC - Post-Quantum File Encryption";
+    width: 720px;
+    height: 640px;
+    background: #101827;
+
+    in-out property <string> selected-path: "Drop a file or folder to get started";
+    in-out property <string> passphrase: "";
+    in-out property <string> confirmation: "";
+    in-out property <string> status-text: "Your files stay on this device.";
+    in-out property <bool> is-encrypted: false;
+    in-out property <bool> busy: false;
+    in-out property <bool> reveal-passphrase: false;
+
+    callback process-requested();
+
+    VerticalBox {
+        padding: 28px;
+        spacing: 20px;
+
+        HorizontalBox {
+            alignment: start;
+            spacing: 12px;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 12px;
+                background: #4f7cff;
+                Text {
+                    text: "P";
+                    color: white;
+                    font-size: 24px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalBox {
+                spacing: 2px;
+                Text {
+                    text: "PQC";
+                    color: #f2f5fb;
+                    font-size: 22px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "Post-quantum file protection";
+                    color: #aab6c9;
+                    font-size: 13px;
+                }
+            }
+        }
+
+        Rectangle {
+            background: #192437;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #2a3951;
+            VerticalBox {
+                padding: 20px;
+                spacing: 14px;
+
+                Text {
+                    text: "FILE OR FOLDER";
+                    color: #aab6c9;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+
+                Rectangle {
+                    height: 112px;
+                    background: #131e30;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #3a5278;
+                    VerticalBox {
+                        padding: 16px;
+                        spacing: 6px;
+                        alignment: center;
+                        Text {
+                            text: "Drop one file or folder here";
+                            color: #e8edf7;
+                            font-size: 16px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.selected-path;
+                            color: #9eacc2;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.is-encrypted ? "DECRYPTING .PQC FILE" : "ENCRYPTING FILE OR FOLDER";
+                    color: #8eaefb;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+
+                Text {
+                    text: "Passphrase";
+                    color: #dce4f1;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                HorizontalBox {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.passphrase;
+                        placeholder-text: "Enter a strong passphrase";
+                        input-type: root.reveal-passphrase ? text : password;
+                        enabled: !root.busy;
+                    }
+                    Button {
+                        text: root.reveal-passphrase ? "Hide" : "Show";
+                        enabled: !root.busy;
+                        clicked => { root.reveal-passphrase = !root.reveal-passphrase; }
+                    }
+                }
+
+                if !root.is-encrypted: VerticalBox {
+                    spacing: 8px;
+                    Text {
+                        text: "Confirm passphrase";
+                        color: #dce4f1;
+                        font-size: 13px;
+                        font-weight: 600;
+                    }
+                    LineEdit {
+                        text <=> root.confirmation;
+                        placeholder-text: "Re-enter your passphrase";
+                        input-type: password;
+                        enabled: !root.busy;
+                    }
+                }
+
+                Button {
+                    text: root.busy ? "Working..." : (root.is-encrypted ? "Decrypt file" : "Encrypt file or folder");
+                    enabled: !root.busy && root.selected-path != "Drop a file or folder to get started";
+                    clicked => { root.process-requested(); }
+                }
+            }
+        }
+
+        Rectangle {
+            background: #192437;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #2a3951;
+            HorizontalBox {
+                padding: 14px;
+                spacing: 10px;
+                Text {
+                    text: root.busy ? "WORKING" : "READY";
+                    color: root.busy ? #f5bd4f : #63d6a5;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.status-text;
+                    color: #c4cede;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Text {
+            text: "Files ending in .pqc are decrypted. Other files and folders are encrypted.";
+            color: #8290a6;
+            font-size: 11px;
+            horizontal-alignment: center;
+        }
+    }
+}

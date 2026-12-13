@@ -3,6 +3,7 @@ name = "pqc"
 version = "0.1.0"
 edition = "2024"
 default-run = "pqc"
+build = "build.rs"
 
 [dependencies]
 anyhow = "1.0"
@@ -18,17 +19,22 @@ walkdir = "3.1.0"
 zeroize = { version = "1.9.2", features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+slint = { version = "1.19.1", default-features = false, features = [
+    "backend-winit",
+    "compat-1-18",
+    "raw-window-handle-06",
+    "renderer-software",
+    "std",
+] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_System_Console",
-    "Win32_System_LibraryLoader",
-    "Win32_Storage_FileSystem",
-    "Win32_UI_Controls",
-    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+slint-build = "1.19.1"
 
 [profile.release]
 lto = true

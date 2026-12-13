@@ -14,7 +14,7 @@ file or folder onto the window:
 - Encryption creates a sibling file named `<original-name>.pqc`. Decryption
   removes the `.pqc` suffix for its output name.
 - Enter a passphrase; encryption asks you to confirm it.
-- Hold the passphrase preview button to reveal the passphrase temporarily.
+- Use the Show button to reveal the passphrase; select Hide to mask it again.
 - Existing outputs are never overwritten.
 
 Folders are encrypted recursively. Symbolic links are not supported, and
